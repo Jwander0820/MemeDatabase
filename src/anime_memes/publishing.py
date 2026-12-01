@@ -401,7 +401,30 @@ def purge_releases(db_path, root, *, store=_DEFAULT_STORE, keep_recent=0, dry_ru
             return result
 
 
-def export_release(db_path, root, *, store=_DEFAULT_STORE):
+def prune_local_releases(root, *, keep_previous=settings.LOCAL_RELEASES_KEEP_PREVIOUS):
+    """本機發布目錄只留目前啟用版本＋其他最新 keep_previous 版，連同不再引用的縮圖與舊版檢查報告。
+
+    只清本機目錄，不碰 R2、VPS 或 CDN；尚無啟用版本或保留版本驗證失敗時不刪任何東西。
+    回傳被刪除的版本，清理失敗只記警告，不影響已完成的匯出。
+    """
+    from .releases import ReleaseMissing, prune
+    root = Path(root).resolve()
+    try:
+        removed = prune(root, keep_recent=keep_previous, count_active=False)
+    except ReleaseMissing:
+        return []
+    except (ValueError, OSError) as exc:
+        log.warning('local_release_prune_failed error=%s', type(exc).__name__)
+        return []
+    for name in removed:
+        (root / "reports" / (name + ".json")).unlink(missing_ok=True)
+    if removed:
+        log.info('local_release_prune removed=%s', len(removed))
+    return removed
+
+
+def export_release(db_path, root, *, store=_DEFAULT_STORE, keep_previous=None):
+    """匯出新版本；keep_previous 為整數時，匯出成功後順便清理本機舊版本（見 prune_local_releases）。"""
     started = time.perf_counter()
     root = Path(root).resolve()
     if store is _DEFAULT_STORE:
@@ -418,6 +441,8 @@ def export_release(db_path, root, *, store=_DEFAULT_STORE):
             result = _export_snapshot(source, root, store is not None, media_summary, cache=cache)
         log.info('publication_export_finished exported=%s seconds=%.3f media=%s',
                  result['exported'], time.perf_counter()-started, cache.stats)
+        if result["exported"] and keep_previous is not None:
+            result["pruned_versions"] = prune_local_releases(root, keep_previous=keep_previous)
         return result
 
 

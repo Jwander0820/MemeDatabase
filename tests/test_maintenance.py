@@ -181,6 +181,25 @@ class MaintenanceTest(unittest.TestCase):
         with closing(sqlite3.connect(backup)) as saved:
             self.assertEqual(saved.execute("SELECT notes FROM meme_entries WHERE key='entry1'").fetchone()[0], 'committed in WAL')
 
+    def test_backup_keeps_only_latest_four(self):
+        import os
+        backups = self.root / 'kept_backups'
+        backups.mkdir()
+        stem, suffix = Path(self.db).stem, Path(self.db).suffix
+        # 舊備份（含手動命名的）與無關檔案；修改時間由舊到新。
+        old = [backups / f'{stem}_before_manual_{i}{suffix}' for i in range(5)]
+        for index, path in enumerate(old):
+            path.write_bytes(b'old')
+            os.utime(path, ns=(index * 10**9, index * 10**9))
+        other = backups / f'notes{suffix}'
+        other.write_bytes(b'keep')
+        created = backup_database(self.db, backups)
+        remaining = sorted(p.name for p in backups.iterdir())
+        self.assertEqual(remaining, sorted([created.name, other.name, *(p.name for p in old[-3:])]))
+        # 只想要備份、不清理時可傳 keep=None。
+        backup_database(self.db, backups, keep=None)
+        self.assertEqual(len(list(backups.glob(f'{stem}*{suffix}'))), 5)
+
     def test_interrupted_download_is_not_cached_on_retry(self):
         output = self.root / 'download.png'
         response = BytesIO(b'partial')

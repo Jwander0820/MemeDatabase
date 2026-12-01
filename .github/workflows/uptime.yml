@@ -1,0 +1,53 @@
+name: Uptime check
+
+# 每天檢查一次公開站是否正常回應；失敗時 GitHub 會寄信給最後修改這個排程的人。
+# 排程可能延遲數分鐘到更久；公開 repo 連續 60 天沒有活動時 GitHub 會停用排程，需到 Actions 頁面重新啟用。
+on:
+  schedule:
+    # UTC 01:17（台灣時間 09:17）；避開整點的排程尖峰。
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.repository == 'Jwander0820/MemeDatabase'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      SITE: https://meme.jwander.net
+    steps:
+      - name: Check public API
+        run: |
+          set -euo pipefail
+          # 偶發的網路抖動不算故障：最多試 3 次，間隔 20 秒。
+          for attempt in 1 2 3; do
+            if curl -fsS --max-time 20 -A "MemeDatabase-uptime-check" -o meta.json "$SITE/api/v1/meta" \
+              && jq -e '(.version | type == "string" and length > 0) and (.tags | type == "array")' meta.json > /dev/null; then
+              break
+            fi
+            if [[ $attempt == 3 ]]; then
+              echo "::error::公開站 $SITE/api/v1/meta 連續 3 次沒有正常回應"
+              exit 1
+            fi
+            sleep 20
+          done
+          version=$(jq -r '.version' meta.json)
+          revision=$(jq -r '.build.revision // "unknown"' meta.json)
+          echo "館藏版本：$version"
+          echo "程式版本：$revision"
+          {
+            echo "### 公開站正常"
+            echo "- 館藏版本：\`$version\`"
+            echo "- 程式版本：\`$revision\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 線上程式與 main 不同只提醒、不判定失敗（可能剛好在部署中）。
+          if [[ $revision != "$GITHUB_SHA" ]]; then
+            echo "::warning::線上程式版本 $revision 與 main 最新提交 $GITHUB_SHA 不同，請確認部署是否成功"
+          fi

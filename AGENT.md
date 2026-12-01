@@ -19,7 +19,7 @@
 - 不要提交 `.env` 或任何 Discord bot token。
 - 不要提交 `data/`、`exports/`、`models/`、`.venv/`。
 - `data/anime_memes.sqlite3` 是目前主資料庫。
-- `data/backups/` 保存近期備份；舊 V1 備份已於 2026-11-24 整理清除。清理紀錄保存在 `data/archive/`，完整初始來源不可當增量匯出直接淘汰。
+- `data/backups/` 保存近期備份，同步建立新備份後自動只留最新 4 份 `anime_memes*.sqlite3`；`data/releases/` 匯出後自動只留啟用版本＋其他最新 3 版（見 `docs/local-operations.md`）。要長期保留的手動備份不要以 `anime_memes` 開頭命名。舊 V1 備份已於 2026-11-24 整理清除。清理紀錄保存在 `data/archive/`，完整初始來源不可當增量匯出直接淘汰。
 - Discord CDN URL 可能過期；長期保存以 `data/attachments/` 本地附件為準。
 - OCR 是輔助校驗，不覆蓋 Discord 文字或人工修正。
 - GIF / MP4 / MOV / WEBM / M4V 不做 OCR，也不產一般圖片縮圖。

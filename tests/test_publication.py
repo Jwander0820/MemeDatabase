@@ -244,6 +244,49 @@ class PublicationTest(unittest.TestCase):
         self.assertFalse(orphan.exists())
         validate(self.releases, old)
 
+    def test_local_export_keeps_active_plus_three_previous(self):
+        from src.anime_memes.publishing import prune_local_releases
+        ticks = iter(range(1, 100))
+
+        def settle(version):
+            # 清理依資料夾修改時間判斷新舊；同一秒內連續匯出時改成明確遞增，避免順序不定。
+            tick = next(ticks) * 10**9
+            os.utime(self.releases / "versions" / version, ns=(tick, tick))
+            return version
+
+        def export():
+            result = export_release(self.db, self.releases, keep_previous=3)
+            settle(result["version"])
+            return result
+
+        # 尚無啟用版本時不清理。
+        update_selection(self.conn, "meme_0", {"publish_selected": True})
+        unactivated = export()
+        self.assertEqual(unactivated["pruned_versions"], [])
+        old = settle(self.publish())
+        exported = [export() for _ in range(4)]
+        # 一直保留啟用版本 old＋其他最新 3 版：第 3 次匯出清掉最舊的未啟用版本（連同檢查報告），第 4 次清掉第 1 次匯出的。
+        self.assertEqual([item["pruned_versions"] for item in exported],
+                         [[], [], [unactivated["version"]], [exported[0]["version"]]])
+        self.assertFalse((self.releases / "reports" / (unactivated["version"] + ".json")).exists())
+        expected = {old, *(item["version"] for item in exported[1:])}
+        self.assertEqual({path.name for path in (self.releases / "versions").iterdir()}, expected)
+        for version in expected:
+            validate(self.releases, version)
+        # 啟用最新版後再清：啟用版本＋其他最新 3 版，舊的啟用版本 old 才被清掉。
+        activate(self.releases, exported[-1]["version"])
+        self.assertEqual(prune_local_releases(self.releases, keep_previous=3), [])
+        newer = export()
+        self.assertEqual(newer["pruned_versions"], [old])
+        self.assertEqual(len(list((self.releases / "versions").iterdir())), 4)
+        self.assertTrue((self.releases / "versions" / exported[-1]["version"]).exists())
+
+    def test_export_without_keep_previous_does_not_prune(self):
+        self.publish()
+        for _ in range(5):
+            self.assertNotIn("pruned_versions", export_release(self.db, self.releases))
+        self.assertEqual(len(list((self.releases / "versions").iterdir())), 6)
+
     def test_prune_while_public_service_runs(self):
         first = self.publish()
         self.assertEqual(self.client.get("/api/v1/entries").status_code, 200)
