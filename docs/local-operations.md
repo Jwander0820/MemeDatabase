@@ -5,7 +5,8 @@
 ## 重要資料位置
 
 - 主資料庫：`data/anime_memes.sqlite3`
-- 資料庫備份：`data/backups/`（同步前建立、不自動淘汰；自行執行 migration 前仍須先備份）
+- 資料庫備份：`data/backups/`（同步前建立，只留最新 4 份；自行執行 migration 前仍須先備份）
+- 發布版本：`data/releases/`（每次匯出成功後只留目前啟用版本＋其他最新 3 版）
 - 歷史檢查紀錄：`data/archive/`
 - 原始資料保存：`data/original_data/`
 - 完整附件：`data/attachments/`
@@ -16,7 +17,13 @@
 
 `data/`、`exports/`、`models/`、`.env`、`.venv/` 都應維持不提交到 Git。
 
-2026-11-24 曾一次性整理 `data/`（原圖與縮圖全數保留，增量匯出留最新 3 組）；目前沒有自動保留政策，舊 `export_runs` 的歷史路徑可能指向已清理檔案。
+2026-11-24 曾一次性整理 `data/`（原圖與縮圖全數保留，增量匯出留最新 3 組），舊 `export_runs` 的歷史路徑可能指向已清理檔案。
+
+自動保留上限（數值在 `src/anime_memes/settings.py` 的 `BACKUPS_KEEP`、`LOCAL_RELEASES_KEEP_PREVIOUS`）：
+
+- `data/backups/`：每次 `sync-discord` 建立新備份後，依修改時間只留最新 4 份 `anime_memes*.sqlite3`（含手動放入、同樣以主庫名稱開頭的備份）。想長期留存的備份請改名不以 `anime_memes` 開頭，或移到別的資料夾。
+- `data/releases/`：管理頁或 CLI 匯出新版本成功後，保留目前啟用版本與其他最新 3 版，刪除更舊的版本、它們的檢查報告，以及不再被保留版本使用的縮圖。尚無啟用版本或保留版本驗證失敗時不清理。不碰 R2、VPS 與 CDN 快取；VPS 有自己的清理（見 [VPS 部署手冊](vps-deployment.md) 6.4）。
+- 原圖、縮圖、`raw_exports`、`fixed_exports` 不自動清理。
 
 ## 安裝依賴
 

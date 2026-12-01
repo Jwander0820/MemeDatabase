@@ -5,6 +5,7 @@ from pathlib import Path
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 
+from . import settings
 from .web_common import error_response
 
 publication_bp = Blueprint("publication", __name__)
@@ -64,7 +65,8 @@ def publication_export():
     from .publishing import export_release
     if request.get_data() and request.get_json(silent=True) != {}:
         raise ValueError("匯出不接受路徑或其他參數")
-    result = export_release(current_app.config["DB_PATH"], current_app.config["RELEASE_ROOT"])
+    result = export_release(current_app.config["DB_PATH"], current_app.config["RELEASE_ROOT"],
+                            keep_previous=settings.LOCAL_RELEASES_KEEP_PREVIOUS)
     if not result["exported"]:
         # 保留 exported／report 等欄位，另附統一格式的 error。
         return jsonify({**result, "error": {"code": "export_failed", "message": "發布前檢查未通過，未匯出"}}), 422

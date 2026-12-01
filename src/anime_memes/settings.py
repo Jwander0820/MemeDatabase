@@ -16,6 +16,12 @@ DEFAULT_RAW_EXPORTS = "data/raw_exports"
 DEFAULT_FIXED_EXPORTS = "data/fixed_exports"
 DEFAULT_BACKUPS = "data/backups"
 
+# 本機保留上限：目前一份加過去三次。
+# 主庫備份：建立新備份後只留最新 4 份；發布版本：匯出後只留啟用版本＋其他最新 3 版。
+# VPS 的發布清理另有自己的保留數（deploy/vps-publication.sh），不受這裡影響。
+BACKUPS_KEEP = 4
+LOCAL_RELEASES_KEEP_PREVIOUS = 3
+
 TAXONOMY_PATH = ROOT / "config" / "tags.taxonomy.json"
 
 

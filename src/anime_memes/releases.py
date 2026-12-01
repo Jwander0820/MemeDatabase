@@ -109,16 +109,18 @@ def activate(root: Path, version: str) -> dict:
     return manifest
 
 
-def prune(root: Path, *, keep_recent: int = 3) -> list[str]:
+def prune(root: Path, *, keep_recent: int = 3, count_active: bool = True) -> list[str]:
     # 可在服務執行中清理：公開 API 每個請求只讀 current.json 指向的版本，
     # 指定其他版本一律回 410；啟用版與最新幾版永遠保留，被刪的只有沒人會讀的舊版。
     # Linux 上刪除仍被開啟的檔案不會中斷進行中的讀取。
+    # count_active=False：「最新幾版」不算啟用版本，也就是保留啟用版本＋其他最新 keep_recent 版。
     if not 0 <= keep_recent <= 20:
         raise ValueError("keep_recent 必須介於 0 到 20")
     active = current_version(root)
     versions = sorted([p for p in (root / "versions").iterdir() if p.is_dir() and not p.is_symlink()
                        and VERSION_RE.fullmatch(p.name)], key=lambda p: p.stat().st_mtime_ns, reverse=True)
-    keep = {p.name for p in versions[:keep_recent]} | {active}
+    candidates = versions if count_active else [p for p in versions if p.name != active]
+    keep = {p.name for p in candidates[:keep_recent]} | {active}
     # 所有保留版本先驗證；任何損壞都不執行清理。
     used = set()
     for version in keep:

@@ -237,7 +237,8 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-def backup_database(db_path: str | Path, backup_dir: str | Path) -> Path | None:
+def backup_database(db_path: str | Path, backup_dir: str | Path, *, keep: int | None = settings.BACKUPS_KEEP) -> Path | None:
+    """備份主庫；keep 為整數時，成功後只留備份目錄中最新的 keep 份同名主庫備份（含這次）。"""
     path = Path(db_path)
     if not path.exists():
         return None
@@ -247,7 +248,27 @@ def backup_database(db_path: str | Path, backup_dir: str | Path) -> Path | None:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as source:
         with closing(sqlite3.connect(output)) as destination:
             source.backup(destination)
+    if keep is not None:
+        prune_backups(directory, path, keep=keep, newest=output)
     return output
+
+
+def prune_backups(backup_dir: str | Path, db_path: str | Path, *, keep: int, newest: Path | None = None) -> list[Path]:
+    """依修改時間只留最新 keep 份主庫備份，回傳刪除的檔案。
+
+    只看檔名以主庫名稱開頭、副檔名相同的一般檔案（例如 anime_memes*.sqlite3），其他檔案不動；
+    newest（剛建立的備份）與主庫本身一律保留。
+    """
+    if keep < 1:
+        raise ValueError("keep 至少要 1")
+    path = Path(db_path)
+    backups = sorted((p for p in Path(backup_dir).glob(f"{path.stem}*{path.suffix}")
+                      if p.is_file() and not p.is_symlink() and p != newest and p.resolve() != path.resolve()),
+                     key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    removed = backups[keep - 1 if newest is not None else keep:]
+    for p in removed:
+        p.unlink(missing_ok=True)
+    return removed
 
 
 def init_db(conn: sqlite3.Connection) -> None:

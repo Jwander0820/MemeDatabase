@@ -286,7 +286,7 @@ def cmd_publication(args):
         from .publishing import purge_releases
         result = purge_releases(args.db, args.root, keep_recent=args.keep_recent, dry_run=args.dry_run)
     else:
-        result = export_release(args.db, args.root)
+        result = export_release(args.db, args.root, keep_previous=settings.LOCAL_RELEASES_KEEP_PREVIOUS)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result.get("valid") is False or result.get("exported") is False:
         raise SystemExit(2)
