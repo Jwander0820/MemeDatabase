@@ -19,7 +19,8 @@ class HashAssetsTest(unittest.TestCase):
         shutil.copytree(ROOT / "src/anime_memes/public_ui", gallery)
         for name in ("catalog.css", "favicon.svg"):
             shutil.copy(ROOT / "src/anime_memes/web_static" / name, gallery)
-        subprocess.run(["sh", str(SCRIPT), str(gallery)], check=True)
+        # 路徑用正斜線：Windows 的 Git Bash 也能跑（反斜線會被 sh 當成跳脫字元）。
+        subprocess.run(["sh", SCRIPT.as_posix(), gallery.as_posix()], check=True)
         return gallery
 
     def setUp(self):
@@ -42,7 +43,7 @@ class HashAssetsTest(unittest.TestCase):
         gallery = self.build()
         before = sorted(p.name for p in gallery.iterdir())
         index = (gallery / "index.html").read_text(encoding="utf-8")
-        subprocess.run(["sh", str(SCRIPT), str(gallery)], check=True)
+        subprocess.run(["sh", SCRIPT.as_posix(), gallery.as_posix()], check=True)
         self.assertEqual(sorted(p.name for p in gallery.iterdir()), before)
         self.assertEqual((gallery / "index.html").read_text(encoding="utf-8"), index)
 

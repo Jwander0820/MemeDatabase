@@ -19,7 +19,9 @@ class StampBuildTest(unittest.TestCase):
         shutil.copy(ROOT / "src/anime_memes/public_ui/index.html", self.index)
 
     def stamp(self, *args):
-        return subprocess.run(["sh", str(SCRIPT), str(self.index), *args], capture_output=True, text=True)
+        # 路徑用正斜線、輸出以 UTF-8 解碼：Windows 的 Git Bash 也能跑（反斜線會被 sh 當成跳脫字元）。
+        return subprocess.run(["sh", SCRIPT.as_posix(), self.index.as_posix(), *args],
+                              capture_output=True, text=True, encoding="utf-8")
 
     def test_writes_meta_and_footer(self):
         self.assertEqual(self.stamp(SHA, "2026-11-27T09:30:00Z").returncode, 0)

@@ -1,0 +1,2 @@
+# Shell 腳本會在 Linux 容器與 VPS 執行，一律以 LF 換行；Windows 的 core.autocrlf 轉成 CRLF 會讓 sh 無法執行。
+*.sh text eol=lf
