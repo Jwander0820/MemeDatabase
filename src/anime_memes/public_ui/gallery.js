@@ -7,6 +7,21 @@ const dialog = byId("preview");
 const feedback = byId("feedback");
 let page = 0;
 let version = "";
+// 最近一次看到的館藏版本：新搜尋也帶上它，讓 Cloudflare 能直接回應（帶 version 的回應可長期快取）。
+// 公開站存在訪客瀏覽器，下次開站的第一個請求也能命中快取；版本過期（410）時清掉並不帶版本重查一次。
+const VERSION_KEY = "meme-db-version";
+let latestVersion = "";
+try { latestVersion = globalThis.localStorage?.getItem(VERSION_KEY) || ""; } catch {}
+
+function rememberVersion(value) {
+  latestVersion = value || "";
+  // 本機模式的版本來自本機後端，不寫入公開站的紀錄。
+  if (localMode) return;
+  try {
+    if (latestVersion) globalThis.localStorage?.setItem(VERSION_KEY, latestVersion);
+    else globalThis.localStorage?.removeItem(VERSION_KEY);
+  } catch {}
+}
 let tagsVersion = "";
 let listRequest = 0;
 let detailRequest = 0;
@@ -384,7 +399,9 @@ async function search(reset, seed = localDate()) {
       else params.set("ids", favoriteIds.slice(0, MAX_FAVORITE_QUERY).join(","));
     }
   }
-  if (version) params.set("version", version);
+  // 翻頁沿用這次搜尋的版本；新搜尋帶最近看到的版本（可能已過期，過期時下面會自動重查）。
+  const sentVersion = reset ? latestVersion : version;
+  if (sentVersion) params.set("version", sentVersion);
   more.hidden = true;
   empty.hidden = true;
   statusLine.textContent = "載入中…";
@@ -414,6 +431,7 @@ async function search(reset, seed = localDate()) {
       : [];
     if (request !== listRequest) return;
     version = data.version;
+    rememberVersion(data.version);
     page = data.page;
     fetched += data.items.length;
     for (const item of pinnedItems) pinnedIds.add(item.id);
@@ -453,6 +471,11 @@ async function search(reset, seed = localDate()) {
     retryFromStart = false;
   } catch (error) {
     if (request !== listRequest) return;
+    if (error.status === 410) {
+      // 記住的版本已下線；新搜尋直接不帶版本重查一次（不帶版本不會再回 410，不會重複重試）。
+      rememberVersion("");
+      if (reset && sentVersion) return search(true, seed);
+    }
     // 新條件查詢失敗時不留下舊條件的結果，以免誤以為是這次的搜尋結果。
     if (reset) clearResults();
     statusLine.textContent = error.message;

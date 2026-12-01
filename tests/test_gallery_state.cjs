@@ -174,8 +174,59 @@ test('捲到底自動載入下一頁，失敗後不自動重試並顯示重試�
 
 function memoryStorage(initial = {}) {
   const data = {...initial};
-  return {data, getItem: key => (key in data ? data[key] : null), setItem(key, value) { data[key] = String(value); }};
+  return {data, getItem: key => (key in data ? data[key] : null), setItem(key, value) { data[key] = String(value); },
+    removeItem(key) { delete data[key]; }};
 }
+
+test('新搜尋帶最近看到的版本讓 Cloudflare 快取，並記在瀏覽器', async () => {
+  const storage = memoryStorage();
+  const g = gallery(false, storage);
+  const paramsOf = request => new URLSearchParams(request.url.split('?')[1]);
+  const first = g.pending.shift();
+  assert.equal(paramsOf(first).has('version'), false, '第一次開站還不知道版本');
+  await g.respond(first, {version: 'v1', page: 1, total: 1, items: [entry('a')]});
+  await g.respond(g.pending.shift(), {version: 'v1', tags: []});
+  assert.equal(storage.data['meme-db-version'], 'v1');
+  g.node('query').value = '烈海王';
+  g.search(true);
+  const next = paramsOf(g.pending.shift());
+  assert.equal(next.get('version'), 'v1');
+  assert.equal(next.get('page'), '1');
+  assert.equal(next.get('q'), '烈海王');
+});
+
+test('記住的版本過期時，新搜尋自動不帶版本重查一次，不顯示錯誤', async () => {
+  const storage = memoryStorage({'meme-db-version': 'old'});
+  const g = gallery(false, storage);
+  const paramsOf = request => new URLSearchParams(request.url.split('?')[1]);
+  const stale = g.pending.shift();
+  assert.equal(paramsOf(stale).get('version'), 'old', '下次開站的第一個請求也帶版本');
+  const seed = paramsOf(stale).get('seed');
+  await g.respond(stale, null, 410);
+  assert.equal(g.pending.length, 1, '只自動重查一次');
+  const retry = g.pending.shift();
+  assert.equal(paramsOf(retry).has('version'), false);
+  assert.equal(paramsOf(retry).get('seed'), seed, '沿用同一次抽選');
+  assert.equal(storage.data['meme-db-version'], undefined);
+  await g.respond(retry, {version: 'v2', page: 1, total: 1, items: [entry('a')]});
+  await g.respond(g.pending.shift(), {version: 'v2', tags: []});
+  assert.equal(g.node('status').textContent, '已顯示 1／1 張');
+  assert.equal(g.node('more').hidden, true);
+  assert.equal(storage.data['meme-db-version'], 'v2');
+});
+
+test('本機模式不把本機版本寫進瀏覽器紀錄', async () => {
+  const storage = memoryStorage();
+  const g = gallery(false, storage);
+  await g.respond(g.pending.shift(), {version: 'local', page: 1, total: 0, items: []});
+  await g.respond(g.pending.shift(), {version: 'local', tags: [], mode: 'local'});
+  while (g.pending.length) {
+    const request = g.pending.shift();
+    await g.respond(request, request.url.includes('/meta') ? {version: 'local', tags: [], mode: 'local'}
+      : {version: 'local', page: 1, total: 0, items: []});
+  }
+  assert.equal(storage.data['meme-db-version'], undefined);
+});
 
 test('公開收藏顯示最近 200 張的限制與較早收藏數量，保留原有紀錄', async () => {
   const ids = Array.from({length: 201}, (_,index) => (index + 1).toString(16).padStart(32, '0'));

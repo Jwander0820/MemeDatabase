@@ -74,6 +74,8 @@ Caching → Cache Rules → Create rule，條件全部成立（AND）：
 
 沒有 `version` 參數的請求不可快取（來源本來就回 `no-store`），所以條件一定要包含查詢字串這一項。`/` 與未加雜湊的 `/assets/` 檔案來源是 `no-cache`；首頁引用的 JS、CSS、SVG 在 Nginx 映像建置時改為帶內容雜湊的檔名（`deploy/hash-assets.sh`），來源回 `immutable` 長期快取。兩者都維持預設即可。
 
+公開頁會把最近看到的館藏版本記在訪客瀏覽器（`localStorage` 的 `meme-db-version`），新搜尋與下次開站都帶上它，讓大部分查詢由 Cloudflare 直接回應。版本換掉後，帶舊版本的請求會收到 410，前端會自動不帶版本重查一次並改記新版本，所以每位訪客換版後只會多一次請求。
+
 換版當下，來源 API 只接受目前啟用的版本。緊急下架時，啟用新版後可用 `-Activate -Prune -KeepRecent 0` 的發布流程清除舊版及其獨佔縮圖。已快取的舊版 API 與縮圖須清除 Cloudflare 快取，涵蓋舊版查詢字串與所有受影響的 URL。若原圖存於 R2，也須刪除對應物件並清除 CDN 快取。訪客瀏覽器已下載的內容無法遠端撤回。
 
 ### 3.4 SSL/TLS 與 HTTPS
@@ -393,6 +395,8 @@ sudo docker run --rm --user 10001:10001 -v /srv/memedatabase/releases:/releases 
 ```
 
 ## 7. 檢查與疑難排解
+
+**每日線上檢查**：[Uptime check workflow](../.github/workflows/uptime.yml) 每天 UTC 01:17（台灣時間 09:17）從 GitHub 機房請求一次 `/api/v1/meta`，連續 3 次失敗就讓 workflow 失敗，GitHub 會寄信給最後修改這個排程的人。線上程式版本與 `main` 不同時只顯示警告。公開 repo 免費；排程可能延遲，repo 連續 60 天沒有活動會被 GitHub 停用，需到 Actions 頁面重新啟用。若失敗但網站實際正常，可能是 Cloudflare 的 Bot 防護擋下 GitHub 機房，先看執行紀錄的錯誤碼再判斷。需要立刻檢查時，可從 Actions 手動執行。
 
 VPS 沒有原始碼目錄，Compose 指令要帶部署目錄與設定檔；可先定義簡寫：
 
