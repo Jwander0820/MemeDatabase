@@ -268,7 +268,7 @@ $env:MEMES_MCP_TOKEN = '<至少32字元的隨機ASCII值>'
 docker compose --profile private --profile mcp up -d --build
 ```
 
-預設 `http://127.0.0.1:8766/mcp`，使用 `Authorization: Bearer TOKEN`，無狀態 Streamable HTTP。僅 search_memes(query, limit=5，最多20, field=None) 與 get_meme(id)，查 ready 資料，共用本機搜尋。metadata 有回傳數量與文字長度上限，不回傳 notes、OCR、來源訊息或檔案路徑。未提供／錯誤 token 回 401，錯誤 Host／Origin 回 403，不存在寫入工具。
+預設 `http://127.0.0.1:8766/mcp`，使用 `Authorization: Bearer TOKEN`，無狀態 Streamable HTTP。僅 search_memes(query, limit=5，最多20, field=None)、fuzzy_search_memes(query, limit=5)、suggest_reply_memes(message, context=None, reply_intent=None, limit=8) 與 get_meme(id)，查 ready 資料。search_memes 共用本機搜尋；fuzzy_search_memes 容忍錯字、漏字與多字（字元序列相似度，每詞門檻 0.6）；suggest_reply_memes 依 taxonomy 標籤關鍵字、訊息與台詞共用的少見字詞（bigram IDF）及呼叫端給的 reply_intent 挑候選並附理由，屬關鍵字規則而非語意理解，最後由呼叫端 LLM 挑選。後兩者在記憶體保留 ready 資料的正規化索引，資料庫或 WAL 檔變動時重建（實際資料約 1.5k 筆，建索引約 0.1 秒）；OCR 同樣不參與比對。metadata 有回傳數量與文字長度上限，不回傳 notes、OCR、來源訊息或檔案路徑。未提供／錯誤 token 回 401，錯誤 Host／Origin 回 403，不存在寫入工具。
 
 非 Docker 可 `python -m src.anime_memes.private_mcp`；預設 loopback，依環境設定 MEMES_DB、MEMES_PRIVATE_URL。自行換 port／網域時也必須設定精確的 MEMES_MCP_HOSTS／MEMES_MCP_ORIGINS 清單，勿用萬用允許值。私人管理端沒有新增遠端登入系統，因此 loopback 不可直接改成公開曝光。
 

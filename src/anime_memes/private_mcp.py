@@ -10,6 +10,7 @@ from urllib.parse import quote, urlsplit
 from . import settings
 from .public_data import open_readonly
 from .queries import query_entries, fetch_entry
+from . import meme_match
 
 
 def private_item(row, media_base):
@@ -24,8 +25,40 @@ def private_item(row, media_base):
 
 
 class PrivateSearch:
-    def __init__(self, db, media_base):
+    def __init__(self, db, media_base, taxonomy_path=meme_match.TAXONOMY_PATH):
         self.db, self.media_base = Path(db), media_base.rstrip("/")
+        self.index = meme_match.MemeIndex(self.db, taxonomy_path)
+
+    def _items(self, ranked):
+        """依排序取完整資料；索引建好後才被刪除或改狀態的項目略過。"""
+        items = []
+        with closing(open_readonly(self.db)) as conn:
+            for score, key, extra in ranked:
+                row = fetch_entry(conn, key)
+                if row is not None and row["status"] == "ready":
+                    items.append({**private_item(row, self.media_base), "score": round(score, 2), **extra})
+        return items
+
+    def fuzzy_search(self, query: str, limit: int = 5):
+        meme_match.check_limit(limit)
+        meme_match.check_text("query", query, meme_match.MAX_QUERY_LENGTH)
+        entries, _ = self.index.entries()
+        ranked = meme_match.fuzzy_rank(entries, query)
+        return {"items": self._items([(s, e.key, {"matches": m}) for s, e, m in ranked[:limit]]),
+                "total": len(ranked)}
+
+    def suggest_replies(self, message: str, context: str | None = None, reply_intent: str | None = None, limit: int = 8):
+        meme_match.check_limit(limit)
+        message = meme_match.check_text("message", message, meme_match.MAX_MESSAGE_LENGTH)
+        context = meme_match.check_text("context", context, meme_match.MAX_CONTEXT_LENGTH, required=False)
+        reply_intent = meme_match.check_text("reply_intent", reply_intent, meme_match.MAX_QUERY_LENGTH, required=False)
+        ranked, inferred = meme_match.suggest_rank(self.index, message, context, reply_intent)
+        result = {"items": self._items([(s, e.key, {"reasons": r}) for s, e, r in ranked[:limit]]),
+                  "total": len(ranked),
+                  "inferred_tags": [{k: v for k, v in t.items() if k != "weight"} for t in inferred]}
+        if not reply_intent:
+            result["available_intents"] = meme_match.intent_catalog(self.index)
+        return result
 
     def search(self, query: str, limit: int = 5, field: str | None = None):
         if not isinstance(limit, int) or not 1 <= limit <= 20:
@@ -68,6 +101,33 @@ def create_mcp_app(db=None, token=None, media_base=None, allowed_hosts=None, all
         field 可選 work／speaker／quote／title／tag／alias，讓沒寫前綴的詞只比對該欄位。
         """
         return service.search(query, limit, field)
+
+    @server.tool()
+    def fuzzy_search_memes(query: str, limit: int = 5) -> dict:
+        """模糊搜尋私人 ready 梗圖：容忍錯字、漏字、多字與簡繁差異，例如「烈海往」「復活吧」。
+
+        適合記不清台詞、角色或作品確切寫法時使用；search_memes 找不到或結果太少時改用這個。
+        query 以空白分隔多詞，每個詞都要在某欄位（名稱、角色、作品、台詞、標籤、別名）達到
+        相似度門檻；單字詞只接受完整包含。不支援 search_memes 的引號、排除與欄位前綴語法。
+        每筆附 score 與 matches（各詞命中的欄位與 0–1 相似度）。
+        """
+        return service.fuzzy_search(query, limit)
+
+    @server.tool()
+    def suggest_reply_memes(message: str, context: str | None = None, reply_intent: str | None = None,
+                            limit: int = 8) -> dict:
+        """依對話內容建議適合拿來回覆的私人 ready 梗圖，回傳候選與理由，由你挑最合適的。
+
+        message：要回覆的那則訊息（必填，最多 2000 字）。
+        context：更早的對話（選填，權重較低，最多 4000 字）。
+        reply_intent：你判斷想怎麼回，強烈建議提供。可寫反應／意圖標籤（如 吐槽、無言、贊同、
+            安慰、嘲諷、震驚、拒絕），也可寫想要的台詞片段；多個用空白分隔。未提供時結果的
+            available_intents 會列出可用的標籤名稱。
+        比對方式：訊息或 reply_intent 命中標籤的名稱、別名或關鍵字；訊息與台詞共用少見字詞；
+        reply_intent 模糊比對所有欄位。每筆附 reasons；inferred_tags 列出推得的標籤與依據。
+        這是關鍵字規則而非語意理解，請依台詞內容自行判斷是否真的接得上，必要時換 reply_intent 再查。
+        """
+        return service.suggest_replies(message, context, reply_intent, limit)
 
     @server.tool()
     def get_meme(id: str) -> dict:
