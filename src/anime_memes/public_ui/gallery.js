@@ -420,6 +420,8 @@ async function search(reset, seed = localDate()) {
       applyMode(meta);
       renderTags();
       tagsVersion = data.version;
+      // 直接開 #/m/id 時詳情比這裡先畫好，當時還以公開模式顯示縮圖；確定是本機後重畫，改直接顯示原圖。
+      if (!wasLocal && localMode && dialog.open) showRoute();
       // 本機模式要到這裡才知道；使用紀錄與收藏的來源不同，首頁需以本機模式重新取得。
       if (!wasLocal && localMode && homeMode) {
         search(true, seed);

@@ -463,3 +463,21 @@ test('搜尋條件寫進網址，重新載入與上一頁都能還原', async ()
   listeners.popstate();
   assert.equal(g.pending.length, 0);
 });
+
+test('直接開啟 #/m/id 時，確定本機模式後重畫詳情以直接顯示原圖', async () => {
+  const g = gallery(false, undefined, {globals: {location: {hash: '#/m/meme_1'}},
+    setup: node => { const preview = node('preview'); preview.showModal = () => { preview.open = true; }; }});
+  const detailUrls = () => g.pending.filter(r => r.url.includes('/entries/meme_1')).length;
+  assert.equal(detailUrls(), 1, '初次載入就開詳情');
+  await g.respond(g.pending.find(r => r.url.includes('/entries?')), {version: 'local', page: 1, total: 0, items: []});
+  await g.respond(g.pending.find(r => r.url.includes('/meta')), {version: 'local', tags: [], mode: 'local'});
+  assert.equal(detailUrls(), 2, '進入本機模式後重新載入詳情');
+});
+
+test('從列表開啟詳情或公開模式時不重複載入詳情', async () => {
+  const g = gallery(false, undefined, {globals: {location: {hash: '#/m/meme_1'}},
+    setup: node => { const preview = node('preview'); preview.showModal = () => { preview.open = true; }; }});
+  await g.respond(g.pending.find(r => r.url.includes('/entries?')), {version: 'v1', page: 1, total: 0, items: []});
+  await g.respond(g.pending.find(r => r.url.includes('/meta')), {version: 'v1', tags: []});
+  assert.equal(g.pending.filter(r => r.url.includes('/entries/meme_1')).length, 1);
+});
