@@ -105,6 +105,16 @@ def mcp_origins() -> list[str]:
     return os.environ.get("MEMES_MCP_ORIGINS", "http://127.0.0.1:8766,http://localhost:8766").split(",")
 
 
+def mcp_host_data_root() -> str:
+    r"""MCP 在容器內時，/data 對應的主機資料目錄（如 D:\MainProject\AnimeMemes\data）；空值表示直接在主機執行。"""
+    return os.environ.get("MEMES_MCP_HOST_DATA_ROOT", "").strip()
+
+
+def mcp_admin_check_url() -> str:
+    """MCP 檢查本機管理端是否在線的網址；空值表示直接檢查 MEMES_PRIVATE_URL 的 /health/live。"""
+    return os.environ.get("MEMES_MCP_ADMIN_CHECK_URL", "").strip()
+
+
 def mcp_bind() -> str:
     return os.environ.get("MEMES_MCP_BIND", "127.0.0.1")
 

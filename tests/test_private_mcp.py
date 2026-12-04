@@ -123,3 +123,64 @@ class MemeMatchTest(unittest.TestCase):
             service.suggest_replies("   ")
         with self.assertRaises(ValueError):
             service.suggest_replies("x" * 2001)
+
+
+class HostPathTest(unittest.TestCase):
+    setUp = fixtures.PublicationTest.setUp
+
+    def test_items_include_host_paths(self):
+        from src.anime_memes.private_mcp import PrivateSearch
+        thumb = str((self.root / "thumb.png").resolve())
+        item = PrivateSearch(self.db, "http://127.0.0.1:8765", host_root="").get("meme_0")
+        self.assertEqual(item["thumbnail_path"], thumb)
+        self.assertIsNone(item["original_path"])  # 原圖不存在就不給路徑
+        # 容器內執行：只取檔名接到主機資料根目錄，Windows 路徑維持反斜線。
+        item = PrivateSearch(self.db, "http://127.0.0.1:8765", host_root=r"D:\Memes\data").get("meme_0")
+        self.assertEqual(item["thumbnail_path"], r"D:\Memes\data\thumbnails\thumb.png")
+        item = PrivateSearch(self.db, "http://127.0.0.1:8765", host_root="/srv/memes/data").fuzzy_search("烈海往", 1)["items"][0]
+        self.assertEqual(item["thumbnail_path"], "/srv/memes/data/thumbnails/thumb.png")
+
+    def test_link_prefers_admin_url_and_falls_back_to_path(self):
+        from src.anime_memes.private_mcp import PrivateSearch
+        thumb = str((self.root / "thumb.png").resolve())
+        self.conn.execute("UPDATE attachments SET local_path=thumbnail_path")
+        self.conn.commit()
+        online = PrivateSearch(self.db, "http://127.0.0.1:8765", host_root="", admin_online=lambda: True)
+        item = online.get("meme_0")
+        self.assertTrue(item["admin_online"])
+        self.assertEqual(item["link"], "http://127.0.0.1:8765/browse#/m/meme_0")
+        self.assertEqual(item["original_url"], "http://127.0.0.1:8765/media/attachments/0")
+        offline = PrivateSearch(self.db, "http://127.0.0.1:8765", host_root="", admin_online=lambda: False)
+        result = offline.fuzzy_search("烈海往", 1)
+        self.assertFalse(result["admin_online"])
+        self.assertIsNone(result["items"][0]["original_url"])
+        self.assertEqual(result["items"][0]["link"], thumb)
+
+    def test_admin_probe(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from src.anime_memes.private_mcp import AdminProbe
+        status = {"code": 403}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status["code"])
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/health/live"
+        self.assertTrue(AdminProbe(url)())  # 403（Host 白名單）也代表服務活著
+        status["code"] = 502
+        self.assertFalse(AdminProbe(url)())
+        cached = AdminProbe(url, ttl=60)
+        status["code"] = 200
+        self.assertTrue(cached())
+        status["code"] = 502
+        self.assertTrue(cached())  # 快取期間不重查
+        self.assertFalse(AdminProbe("http://127.0.0.1:9/health/live", timeout=0.2)())

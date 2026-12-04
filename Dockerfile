@@ -33,7 +33,7 @@ FROM base AS mcp
 COPY requirements-mcp.txt ./
 COPY requirements-locks/mcp-linux.txt ./requirements-locks/
 RUN pip install --require-hashes --only-binary=:all: -r requirements-locks/mcp-linux.txt -r requirements-mcp.txt
-COPY src/anime_memes/queries.py src/anime_memes/meme_match.py src/anime_memes/private_mcp.py ./src/anime_memes/
+COPY src/anime_memes/queries.py src/anime_memes/paths.py src/anime_memes/meme_match.py src/anime_memes/private_mcp.py ./src/anime_memes/
 # 回覆建議以 taxonomy 的標籤關鍵字推論情緒／情境；缺檔時只靠文字比對。
 COPY config/tags.taxonomy.json ./config/
 USER 10001

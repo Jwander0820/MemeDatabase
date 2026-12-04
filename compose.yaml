@@ -145,6 +145,12 @@ services:
       MEMES_MCP_TOKEN: ${MEMES_MCP_TOKEN:-}
       MEMES_PRIVATE_URL: ${PRIVATE_URL:-http://127.0.0.1:3636}
       MEMES_MCP_BIND: 0.0.0.0
+      MEMES_ATTACHMENT_DIR: /data/attachments
+      MEMES_THUMBNAIL_DIR: /data/thumbnails
+      # 回傳給本機呼叫端的圖片路徑以這個主機目錄為根（容器內 /data 的主機位置），例如 D:\MainProject\AnimeMemes\data。
+      MEMES_MCP_HOST_DATA_ROOT: ${MEMES_MCP_HOST_DATA_ROOT:-}
+      # 容器內連不到主機的 127.0.0.1:3636，改經 private_net 檢查管理端是否在線；離線時結果改給本機路徑。
+      MEMES_MCP_ADMIN_CHECK_URL: http://private-nginx:8080/health/live
     volumes:
       - ${PRIVATE_DATA_ROOT:-./data}:/data:ro
     ports: ["127.0.0.1:8766:8766"]
