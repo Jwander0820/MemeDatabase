@@ -176,9 +176,9 @@ def _decodable(path):
         return False
 
 
-def _thumbnail_source(row, cache=None):
+def _thumbnail_source(row, cache=None, original=None):
     """公開縮圖來源：優先本地原圖，其次既有縮圖；皆不可用時回傳 None。"""
-    original = local_original(row)
+    original = original or local_original(row)
     decode = (lambda path: cache.decodable(path, _decodable)) if cache else _decodable
     if original is not None and decode(original):
         return original
@@ -190,6 +190,22 @@ def _thumbnail_source(row, cache=None):
         if path.is_file() and decode(path):
             return path
     return None
+
+
+def _media_paths(row, cache=None):
+    """回傳 (本地原圖, 公開縮圖來源)。
+
+    一次匯出會檢查兩次再產縮圖；同一次執行內以 cache 記住結果，不重複存取檔案系統。
+    鍵包含路徑欄位本身，兩次快照之間路徑若被改動就會重新判斷。
+    """
+    key = (row["local_path"], row["file_name"], row["thumbnail_path"])
+    if cache is not None and key in cache.sources:
+        return cache.sources[key]
+    original = local_original(row)
+    result = original, _thumbnail_source(row, cache, original)
+    if cache is not None:
+        cache.sources[key] = result
+    return result
 
 
 def check(conn, *, r2_enabled=False, cache=None):
@@ -214,11 +230,11 @@ def check(conn, *, r2_enabled=False, cache=None):
             original_url(row["public_original_url"] or row["r2_url"])
         except ValueError as exc:
             errors.append(str(exc))
-        original = local_original(row)
+        original, source = _media_paths(row, cache)
         if not row["public_original_url"] and not row["r2_url"]:
             if not r2_enabled or original is None:
                 warnings.append("僅發布縮圖，無外部原圖")
-        if _thumbnail_source(row, cache) is None:
+        if source is None:
             errors.append("縮圖不存在或無法解碼")
         report["items"].append({"key": row["key"], "errors": errors, "warnings": warnings})
         report["valid"] = report["valid"] and not errors
@@ -255,25 +271,31 @@ def prepare_public_media(db_path, store, *, web_dir=None, cache=None):
     web_dir = web_dir or settings.web_dir()
     summary = {"uploaded": 0, "reused": 0, "skipped": 0, "errors": [], "warnings": []}
     with closing(connect(db_path)) as conn:
-        rows = conn.execute("""SELECT e.key,a.id,a.r2_key,a.r2_url FROM meme_entries e
+        rows = conn.execute("""SELECT e.key,a.id,a.r2_key,a.r2_url,a.local_path,a.web_path,a.web_sha256 FROM meme_entries e
             JOIN attachments a ON a.id=e.attachment_id
             WHERE e.publish_selected=1 AND COALESCE(a.public_original_url,'')='' ORDER BY e.key""").fetchall()
         for row in rows:
             key = row["key"]
             try:
-                force = False
-                original = conn.execute('SELECT local_path FROM attachments WHERE id=?', (row['id'],)).fetchone()[0]
-                original = resolve_local(original, 'ATTACHMENT') if original else None
+                force = hit = False
+                original = resolve_local(row['local_path'], 'ATTACHMENT') if row['local_path'] else None
                 signature = None
-                if cache and original and original.is_file():
+                if cache and original and cache.exists(original):
                     # 720P 綁定附件自己的 web_path，所以仍以原圖路徑為鍵；簽章只看內容。
                     before, content = cache.observe(original)
                     signature = [CACHE_FORMAT, PILLOW_VERSION, content, vars(PRESETS['web'])]
-                    force = cache.get('web', original, signature) is None
+                    hit = cache.get('web', original, signature) is not None
+                    force = not hit
+                if hit and row['web_sha256'] and row['r2_url'] and row['r2_key'] == store.key_for(row['web_sha256']):
+                    # 原圖沒變且 R2 已有同一份 720P：只確認本機 720P 還在，不重讀、不重算雜湊。
+                    web = resolve_local(row['web_path'], 'WEB') if row['web_path'] else None
+                    if web is not None and os.path.isfile(web):
+                        summary["reused"] += 1
+                        continue
                 path, sha = ensure_web_rendition(conn, row["id"], web_dir=web_dir, force=force)
                 if digest(path) != sha:
                     path, sha = ensure_web_rendition(conn, row['id'], web_dir=web_dir, force=True)
-                if signature:
+                if signature and not hit:
                     if fingerprint(original) != before:
                         raise ValueError('圖片在轉檔期間變動，請重試')
                     cache.put('web', original, signature, True)
@@ -401,7 +423,7 @@ def purge_releases(db_path, root, *, store=_DEFAULT_STORE, keep_recent=0, dry_ru
             return result
 
 
-def prune_local_releases(root, *, keep_previous=settings.LOCAL_RELEASES_KEEP_PREVIOUS):
+def prune_local_releases(root, *, keep_previous=settings.LOCAL_RELEASES_KEEP_PREVIOUS, verified=None):
     """本機發布目錄只留目前啟用版本＋其他最新 keep_previous 版，連同不再引用的縮圖與舊版檢查報告。
 
     只清本機目錄，不碰 R2、VPS 或 CDN；尚無啟用版本或保留版本驗證失敗時不刪任何東西。
@@ -410,7 +432,7 @@ def prune_local_releases(root, *, keep_previous=settings.LOCAL_RELEASES_KEEP_PRE
     from .releases import ReleaseMissing, prune
     root = Path(root).resolve()
     try:
-        removed = prune(root, keep_recent=keep_previous, count_active=False)
+        removed = prune(root, keep_recent=keep_previous, count_active=False, verified=verified)
     except ReleaseMissing:
         return []
     except (ValueError, OSError) as exc:
@@ -429,6 +451,8 @@ def export_release(db_path, root, *, store=_DEFAULT_STORE, keep_previous=None):
     root = Path(root).resolve()
     if store is _DEFAULT_STORE:
         store = store_from_env()  # R2 設定不完整時拋出 ValueError，與其他輸入錯誤一致
+    # 這次匯出已驗證過的縮圖雜湊；各版本共用同一批縮圖，清理舊版時不必再逐一重算。
+    verified = {}
     with export_lock(root), closing(PublicationCache(db_path)) as cache:
         media_summary = None
         if store is not None:
@@ -438,15 +462,15 @@ def export_release(db_path, root, *, store=_DEFAULT_STORE, keep_previous=None):
             if precheck["valid"]:
                 media_summary = prepare_public_media(db_path, store, cache=cache)
         with snapshot(db_path) as source:
-            result = _export_snapshot(source, root, store is not None, media_summary, cache=cache)
+            result = _export_snapshot(source, root, store is not None, media_summary, cache=cache, verified=verified)
         log.info('publication_export_finished exported=%s seconds=%.3f media=%s',
                  result['exported'], time.perf_counter()-started, cache.stats)
         if result["exported"] and keep_previous is not None:
-            result["pruned_versions"] = prune_local_releases(root, keep_previous=keep_previous)
+            result["pruned_versions"] = prune_local_releases(root, keep_previous=keep_previous, verified=verified)
         return result
 
 
-def _export_snapshot(source, root, r2_enabled, media_summary, cache=None):
+def _export_snapshot(source, root, r2_enabled, media_summary, cache=None, verified=None):
     report = check(source, r2_enabled=r2_enabled, cache=cache)
     upload_failed = bool(media_summary and media_summary["errors"])
     if upload_failed:
@@ -478,7 +502,7 @@ def _export_snapshot(source, root, r2_enabled, media_summary, cache=None):
             for row in selected_rows(source):
                 # 快取只重用已通過檔案變動檢查、且成品雜湊正確的衍生圖。
                 hash_value, thumb_width, thumb_height = cache.thumbnail(
-                    _thumbnail_source(row, cache), media, render_webp, PRESETS['thumb'])
+                    _media_paths(row, cache)[1], media, render_webp, PRESETS['thumb'])
                 filename = hash_value + ".webp"
                 media_hashes[filename] = hash_value
                 tags = sorted({r[0] for r in source.execute("SELECT tag_name FROM entry_tags WHERE entry_key=?", (row["key"],))})
@@ -497,7 +521,7 @@ def _export_snapshot(source, root, r2_enabled, media_summary, cache=None):
                     "version": version, "count": report["count"], "database_sha256": digest(staging / "public.sqlite3"), "media": media_hashes}
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         os.replace(staging, final)
-        validate(root, version)
+        validate(root, version, verified=verified)
         report['media_validation'] = dict(cache.stats)
         (reports / (version + '.json')).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         return {"exported": True, "version": version, "report": report, "media": media_summary}

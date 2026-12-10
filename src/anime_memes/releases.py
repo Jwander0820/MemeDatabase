@@ -51,7 +51,12 @@ def current_version(root: Path) -> str:
         raise ReleaseMissing("尚無啟用版本") from exc
 
 
-def validate(root: Path, version: str) -> dict:
+def validate(root: Path, version: str, *, verified: dict | None = None) -> dict:
+    """完整驗證一個版本。
+
+    verified 供同一次操作內共用：記錄已確認過的縮圖名稱與雜湊。各版本大多共用同一批縮圖，
+    傳入同一個 dict 時同名縮圖只讀一次；不傳時每次都完整重算。
+    """
     folder = release_path(root, version)
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("version") != version or manifest.get("schema_version") != SCHEMA_VERSION or manifest.get("normalization_version") != NORMALIZATION_VERSION:
@@ -81,9 +86,15 @@ def validate(root: Path, version: str) -> dict:
     for name, expected in media.items():
         if not re.fullmatch(r"[0-9a-f]{64}\.webp", name):
             raise ValueError("無效媒體名稱")
-        target = root / "media" / name
-        if target.is_symlink() or digest(target) != expected or expected != name[:-5]:
+        if expected != name[:-5]:
             raise ValueError("媒體雜湊不符")
+        if verified is not None and verified.get(name) == expected:
+            continue
+        target = root / "media" / name
+        if target.is_symlink() or digest(target) != expected:
+            raise ValueError("媒體雜湊不符")
+        if verified is not None:
+            verified[name] = expected
     return manifest
 
 
@@ -109,7 +120,8 @@ def activate(root: Path, version: str) -> dict:
     return manifest
 
 
-def prune(root: Path, *, keep_recent: int = 3, count_active: bool = True) -> list[str]:
+def prune(root: Path, *, keep_recent: int = 3, count_active: bool = True,
+          verified: dict | None = None) -> list[str]:
     # 可在服務執行中清理：公開 API 每個請求只讀 current.json 指向的版本，
     # 指定其他版本一律回 410；啟用版與最新幾版永遠保留，被刪的只有沒人會讀的舊版。
     # Linux 上刪除仍被開啟的檔案不會中斷進行中的讀取。
@@ -123,14 +135,17 @@ def prune(root: Path, *, keep_recent: int = 3, count_active: bool = True) -> lis
     keep = {p.name for p in candidates[:keep_recent]} | {active}
     # 所有保留版本先驗證；任何損壞都不執行清理。
     used = set()
+    verified = {} if verified is None else verified
     for version in keep:
-        used.update(validate(root, version)["media"])
+        used.update(validate(root, version, verified=verified)["media"])
     removed = []
     for p in versions:
         if p.name not in keep:
             shutil.rmtree(p)
             removed.append(p.name)
-    for p in (root / "media").glob("*.webp"):
-        if not p.is_symlink() and p.name not in used:
-            p.unlink()
+    # scandir 的 is_symlink 用目錄項目資訊，不必對每個檔案再 lstat。
+    with os.scandir(root / "media") as entries:
+        for entry in entries:
+            if entry.name.endswith(".webp") and not entry.is_symlink() and entry.name not in used:
+                os.unlink(entry.path)
     return removed

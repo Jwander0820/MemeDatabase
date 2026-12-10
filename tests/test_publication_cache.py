@@ -9,6 +9,7 @@ import test_publication_media as fixtures
 from src.anime_memes import publishing as p
 from src.anime_memes.public_data import open_readonly
 from src.anime_memes import publication_cache as pc
+from src.anime_memes import releases as rel
 from src.anime_memes.publication_cache import PublicationCache
 
 
@@ -82,7 +83,7 @@ class PublicationCacheTest(unittest.TestCase):
         with patch.object(p, 'ensure_web_rendition', wraps=p.ensure_web_rendition) as ensure:
             second = p.export_release(self.db, self.releases, store=store)
         self.assertEqual(len(store.uploads), 1)
-        self.assertFalse(ensure.call_args.kwargs['force'])
+        ensure.assert_not_called()  # 原圖沒變且 R2 已有同一份 720P，不必重建
         self.assertEqual(second['media']['reused'], 1)
 
     def test_validation_rules_invalidate(self):
@@ -113,7 +114,7 @@ class PublicationCacheTest(unittest.TestCase):
 
         with patch.object(pc, 'fingerprint', remounted), patch.object(p, 'fingerprint', remounted),                 patch.object(p, 'ensure_web_rendition', wraps=p.ensure_web_rendition) as ensure,                 patch.object(p, 'render_webp', side_effect=AssertionError('must reuse')):
             second = p.export_release(self.db, self.releases, store=store)
-        self.assertFalse(ensure.call_args.kwargs['force'])
+        ensure.assert_not_called()  # 原圖沒變且 R2 已有同一份 720P，不必重建
         self.assertEqual(second['report']['media_validation']['decoded'], 0)
         self.assertEqual(second['report']['media_validation']['thumbnails_reused'], 1)
         self.assertEqual(second['report']['media_validation']['thumbnails_rendered'], 0)
@@ -136,3 +137,49 @@ class PublicationCacheTest(unittest.TestCase):
             self.assertEqual(cache.stats['validation_reused'], 1)
             self.assertEqual(cache.stats['thumbnails_reused'], 1)
         self.assertEqual(first, again)
+
+    def test_export_reads_each_source_once(self):
+        # 一次匯出會檢查兩次再產縮圖；同一張原圖只取一次指紋（讀檔前後各一次），不再每個階段重複 stat。
+        self.select()
+        store = fixtures.FakeStore()
+        p.export_release(self.db, self.releases, store=store)
+        real, calls = pc.fingerprint, []
+        def counting(path):
+            calls.append(path)
+            return real(path)
+        with patch.object(pc, 'fingerprint', counting), patch.object(p, 'fingerprint', counting):
+            second = p.export_release(self.db, self.releases, store=store)
+        self.assertEqual(second['report']['media_validation']['thumbnails_reused'], 1)
+        self.assertEqual(len(calls), 2)
+
+    def test_missing_local_720p_regenerates_on_cache_hit(self):
+        self.select()
+        store = fixtures.FakeStore()
+        p.export_release(self.db, self.releases, store=store)
+        web = next(self.web.glob('*.webp'))
+        web.unlink()
+        with patch.object(p, 'ensure_web_rendition', wraps=p.ensure_web_rendition) as ensure:
+            second = p.export_release(self.db, self.releases, store=store)
+        ensure.assert_called_once()
+        self.assertFalse(ensure.call_args.kwargs['force'])
+        self.assertTrue(web.is_file())
+        self.assertEqual(second['media']['reused'], 1)
+        self.assertEqual(len(store.uploads), 1)
+
+    def test_prune_hashes_shared_media_once(self):
+        # 保留的各版本共用同一批縮圖；匯出加清理時同一張縮圖只重算一次雜湊。
+        self.select()
+        first = p.export_release(self.db, self.releases, store=None)
+        rel.activate(self.releases, first['version'])
+        p.export_release(self.db, self.releases, store=None)
+        real, media = rel.digest, []
+        def counting(path):
+            if path.parent.name == 'media':
+                media.append(path.name)
+            return real(path)
+        with patch.object(rel, 'digest', counting):
+            third = p.export_release(self.db, self.releases, store=None, keep_previous=3)
+        self.assertEqual(third['pruned_versions'], [])
+        self.assertEqual(len(media), 1)
+        for version in (first['version'], third['version']):
+            rel.validate(self.releases, version)
