@@ -43,7 +43,6 @@ function renderDetail(item) {
     closeDrawer.focus?.();
   }
   bindDetailForm(item);
-  bindPublication(drawerBody.querySelector("#entryPublication"), item.key);
   markCurrentCard(true);
   updateDrawerNav();
 }
@@ -153,16 +152,6 @@ function detailTemplate(item) {
       ${image ? `<img class="drawer-image" src="${attr(image)}" alt="">` : `<div class="missing-image">${T.noPreview}</div>`}
     </figure>
     <div class="card-tags" id="detailTags">${item.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>
-    <!-- 公開設定放在左欄圖片下方：右欄只留審核與編輯，固定的儲存列才能一直留在畫面底部。 -->
-    <form id="entryPublication" class="panel">
-      <fieldset disabled>
-        <legend>公開設定</legend>
-        <label><input type="checkbox" name="selected"> 納入公開館藏</label>
-        <label class="field">公開原圖網址（選填，留空則使用 R2 的 720P）<input name="original" type="url" placeholder="https://"></label>
-        <button type="submit">儲存公開設定</button>
-      </fieldset>
-      <output role="status">正在讀取公開設定…</output>
-    </form>
     <details class="meta-box panel">
       <summary>檔案與來源資訊</summary>
       <dl class="meta-list">
@@ -188,6 +177,13 @@ function detailTemplate(item) {
       </div>
       <label class="field"><span>圖片出處（選填）</span><input type="url" name="source_page" value="${attr(item.source_page || "")}"></label>
       <label class="field"><span>${T.notes}</span><textarea name="notes">${escapeHtml(item.notes || "")}</textarea></label>
+      <!-- 公開設定與上面的欄位共用同一個儲存鈕。 -->
+      <fieldset class="publication-fields">
+        <legend>公開設定</legend>
+        <label class="publish-toggle"><input type="checkbox" name="publish_selected" ${item.publish_selected ? "checked" : ""}> 納入公開館藏</label>
+        <label class="field"><span>公開原圖網址（選填，留空則使用 R2 的 720P）</span><input name="public_original_url" type="url" placeholder="https://" value="${attr(item.public_original_url || "")}"></label>
+        ${item.r2_url ? `<p class="publication-note">R2 大圖：<a href="${attr(item.r2_url)}" target="_blank" rel="noreferrer">${escapeHtml(item.r2_url)}</a></p>` : ""}
+      </fieldset>
       <div class="edit-actions">
         <button type="button" id="deleteEntry" class="danger">${T.deleteEntry}</button>
         <span class="spacer"></span>
@@ -317,6 +313,16 @@ function bindDetailForm(item) {
     };
     const submitted = formValues();
     if (payload.tags === state.formSnapshot.tags) delete payload.tags;
+    // 公開設定只在有改動時才送，避免蓋掉批次操作等其他地方剛改過的值。
+    let publicationChanged = false;
+    if (form.publish_selected && submitted.publish_selected !== state.formSnapshot.publish_selected) {
+      payload.publish_selected = form.publish_selected.checked;
+      publicationChanged = true;
+    }
+    if (form.public_original_url && submitted.public_original_url !== state.formSnapshot.public_original_url) {
+      payload.public_original_url = form.public_original_url.value.trim() || null;
+      publicationChanged = true;
+    }
     const stillOpen = () => document.querySelector("#editForm") === form && state.selected?.key === item.key;
     form.dataset.saving = "true";
     try {
@@ -327,7 +333,9 @@ function bindDetailForm(item) {
       });
       if (!saved.ok) return showToast(errorMessage(await saved.json().catch(() => null), T.saveFailed));
       if (stillOpen()) state.formSnapshot = submitted;
-      showToast(T.saved);
+      showToast(publicationChanged ? "已儲存；公開設定在下次匯出並啟用後生效" : T.saved);
+      // 公開選取變動後，發布視窗裡先前的檢查／匯出結果就失效了。
+      if (publicationChanged && typeof invalidatePublication === "function") invalidatePublication();
       globalThis.MemeTagInput?.refresh();
       try {
         const fresh = await fetchEntry(item.key);

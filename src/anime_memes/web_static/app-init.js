@@ -5,9 +5,7 @@ globalThis.addEventListener?.("keydown", (event) => {
   const dialog = document.querySelector("dialog[open]");
   let form;
   if (dialog === createDialog) form = createForm;
-  else if (!dialog && state.selected && !event.target?.closest?.("#entryPublication")) {
-    form = document.querySelector("#editForm");
-  }
+  else if (!dialog && state.selected) form = document.querySelector("#editForm");
   if (!form) return;
   event.preventDefault();
   event.stopPropagation();

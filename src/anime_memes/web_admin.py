@@ -37,9 +37,18 @@ def api_entry(key: str):
     row = fetch_entry(g.db, key)
     if row is None:
         abort(404)
-    item = serialize_entry(row, include_ocr=True)
+    item = with_publication(serialize_entry(row, include_ocr=True))
     item["tag_suggestions"] = list_tag_suggestions(g.db, key, status="pending")
     return jsonify(item)
+
+
+def with_publication(item):
+    """詳情與儲存回應附上公開設定，讓編輯面板一次取得、一次儲存。"""
+    from .publishing import selection
+    current = selection(g.db, item["key"])
+    item["public_original_url"] = current["public_original_url"]
+    item["r2_url"] = current["r2_url"]
+    return item
 
 
 @admin_bp.post("/api/entries/manual")
@@ -51,8 +60,14 @@ def api_create_manual_entry():
 
 @admin_bp.patch("/api/entries/<key>")
 def api_update_entry(key: str):
-    row = management.update_entry(g.db, key, request.get_json(silent=True) or {})
-    return jsonify(serialize_entry(row, include_ocr=True))
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        raise ValueError("JSON object required")
+    # 公開設定與梗圖欄位共用同一個儲存動作；驗證與寫入在同一個交易內完成。
+    from .publishing import SELECTION_FIELDS
+    publication = {name: data.pop(name) for name in SELECTION_FIELDS if name in data}
+    row = management.update_entry(g.db, key, data, publication=publication)
+    return jsonify(with_publication(serialize_entry(row, include_ocr=True)))
 
 
 @admin_bp.get("/api/tags/catalog")

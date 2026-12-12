@@ -32,7 +32,6 @@ async function harness({observer = false} = {}) {
   context.requestAnimationFrame = () => 0;
   const listeners = {};
   context.addEventListener = (type, fn) => { (listeners[type] ||= []).push(fn); };
-  context.bindPublication = () => {};
   context.confirm = () => true;
   let trigger = null;
   if (observer) {
@@ -500,6 +499,45 @@ test('saving does not reload the list and refreshes the form snapshot', async ()
   await form.handlers.submit({preventDefault() {}});
   assert.deepEqual(urls, ['/api/entries/a', '/api/entries/a', '/api/meta']);
   assert.ok(urls.every(url => !url.startsWith('/api/entries?')));
+  assert.equal(h.run('hasUnsavedChanges()'), false);
+});
+
+test('公開設定併入同一次儲存，只在有改動時送出並讓發布結果失效', async () => {
+  const h = await harness();
+  const bodies = [];
+  const publish = {name: 'publish_selected', type: 'checkbox', checked: false};
+  const original = {name: 'public_original_url', value: ''};
+  const quote = {name: 'quote_text', value: 'q'};
+  const form = {
+    dataset: {}, display_title: {value: ''}, search_aliases: {value: ''}, anime_title: {value: 't'},
+    source_page: {value: ''}, speaker: {value: ''}, quote_text: quote, status: {value: 'ready'}, notes: {value: ''},
+    tags: {value: 'x'}, publish_selected: publish, public_original_url: original,
+    elements: [quote, publish, original], handlers: {}, addEventListener(type, fn) { this.handlers[type] = fn; },
+  };
+  h.context.document.querySelector = selector => (selector === '#editForm' ? form : selector === 'dialog[open]' ? null : h.node(selector));
+  let invalidated = 0;
+  h.context.invalidatePublication = () => { invalidated += 1; };
+  h.run('state.items = [{key: "a"}]; state.total = 1; state.selected = {key: "a"}');
+  h.fetch(async (url, options) => {
+    if (options?.method === 'PATCH') bodies.push(JSON.parse(options.body));
+    if (url === '/api/meta') return {ok: true, json: async () => ({tags: []})};
+    return {ok: true, json: async () => ({key: 'a', tags: [], manual_tags: [], tag_suggestions: []})};
+  });
+  h.run('bindDetailForm({key: "a", tags: [], tag_suggestions: []})');
+
+  quote.value = 'edited';
+  await form.handlers.submit({preventDefault() {}});
+  assert.equal('publish_selected' in bodies[0], false);
+  assert.equal('public_original_url' in bodies[0], false);
+  assert.equal(invalidated, 0);
+
+  publish.checked = true;
+  original.value = '  ';
+  await form.handlers.submit({preventDefault() {}});
+  assert.equal(bodies[1].publish_selected, true);
+  assert.equal(bodies[1].public_original_url, null);
+  assert.equal(bodies[1].quote_text, 'edited');
+  assert.equal(invalidated, 1);
   assert.equal(h.run('hasUnsavedChanges()'), false);
 });
 

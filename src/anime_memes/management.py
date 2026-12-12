@@ -42,7 +42,8 @@ def set_favorite(conn, key, enabled):
             conn.execute("DELETE FROM entry_favorites WHERE entry_key=?", (key,))
     return {"key": key, "favorite": enabled}
 
-def update_entry(conn, key, data):
+def update_entry(conn, key, data, *, publication=None):
+    """更新梗圖欄位；publication 為公開設定（publish_selected／public_original_url），與欄位在同一個交易寫入。"""
     if not isinstance(data, dict):
         raise ValueError("JSON object required")
     aliases = validate_aliases(data["search_aliases"]) if "search_aliases" in data else None
@@ -68,21 +69,31 @@ def update_entry(conn, key, data):
     if "display_title" in data:
         updates.append("display_title = ?")
         params.append((data["display_title"] or "").strip() or None)
-    if not updates and aliases is None and "source_page" not in data and "tags" not in data:
+    has_entry_fields = bool(updates) or aliases is not None or "source_page" in data or "tags" in data
+    if not has_entry_fields and not publication:
         raise ValueError("no fields to update")
     if "source_page" in data:
         updates.append("source_page = ?")
         params.append(source_page_url(data["source_page"]))
+    selection_plan = None
+    if publication:
+        from .publishing import prepare_selection
+        # 寫入前先驗證公開設定，任何一邊失敗都不會只存到一半。
+        selection_plan = prepare_selection(conn, key, publication)
     updates.append(f"updated_at = {ISO_NOW_SQL}")
     params.append(key)
     with conn:
-        cursor = conn.execute(f"UPDATE meme_entries SET {', '.join(updates)} WHERE key = ?", params)
-        if cursor.rowcount == 0:
-            raise KeyError(key)
+        if has_entry_fields:
+            cursor = conn.execute(f"UPDATE meme_entries SET {', '.join(updates)} WHERE key = ?", params)
+            if cursor.rowcount == 0:
+                raise KeyError(key)
         if aliases is not None:
             replace_aliases(conn, key, aliases)
         if "tags" in data:
             _replace_manual_tags(conn, key, data["tags"])
+        if selection_plan is not None:
+            from .publishing import apply_selection
+            apply_selection(conn, key, selection_plan)
     return fetch_entry(conn, key)
 
 

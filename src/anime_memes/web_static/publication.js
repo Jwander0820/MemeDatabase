@@ -30,40 +30,6 @@ async function publicationRequest(path, method, data) {
   return body;
 }
 
-async function bindPublication(form, key) {
-  const fields = form.querySelector("fieldset");
-  const output = form.querySelector("output");
-  const path = "/api/entries/" + encodeURIComponent(key) + "/publication";
-  try {
-    const settings = await publicationRequest(path, "GET");
-    form.elements.selected.checked = settings.publish_selected;
-    form.elements.original.value = settings.public_original_url || "";
-    output.textContent = settings.r2_url ? "R2 大圖：" + settings.r2_url : "";
-    fields.disabled = false;
-  } catch (error) {
-    output.textContent = "讀取失敗，請重新開啟此圖。" + error.message;
-    return;
-  }
-  form.onsubmit = async event => {
-    event.preventDefault();
-    fields.disabled = true;
-    try {
-      await publicationRequest(path, "PATCH", {
-        publish_selected: form.elements.selected.checked,
-        public_original_url: form.elements.original.value.trim() || null
-      });
-      output.textContent = "已儲存，下次匯出並啟用後生效。";
-      // 同步更新卡片上的「公開」標記與篩選結果（保留抽屜內容，不重開詳情）。
-      if (typeof loadEntries === "function") loadEntries(true);
-      invalidatePublication();
-    } catch (error) {
-      output.textContent = error.message;
-    } finally {
-      fields.disabled = false;
-    }
-  };
-}
-
 function renderPublicationReport(report) {
   publicationReport.replaceChildren();
   const summary = document.createElement("strong");

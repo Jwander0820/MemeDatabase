@@ -38,8 +38,12 @@ if not log.handlers:
     log.addHandler(handler)
 
 
-def update_selection(conn, key, data):
-    if not isinstance(data, dict) or set(data) - {"publish_selected", "public_original_url"} or not data:
+SELECTION_FIELDS = {"publish_selected", "public_original_url"}
+
+
+def prepare_selection(conn, key, data):
+    """驗證公開設定並回傳待寫入的內容；不寫入資料庫，讓呼叫端與其他欄位放在同一個交易。"""
+    if not isinstance(data, dict) or set(data) - SELECTION_FIELDS or not data:
         raise ValueError("僅接受 publish_selected 與 public_original_url")
     if "publish_selected" in data and not isinstance(data["publish_selected"], bool):
         raise ValueError("publish_selected 必須為布林值")
@@ -50,12 +54,28 @@ def update_selection(conn, key, data):
         raise KeyError(key)
     if data.get("publish_selected") is True and is_video(row[2], row[3]):
         raise ValueError("影片不提供公開")
+    plan = {"attachment_id": row[0]}
+    if "publish_selected" in data:
+        plan["publish_selected"] = data["publish_selected"]
+    if "public_original_url" in data:
+        plan["public_original_url"] = url
+    return plan
+
+
+def apply_selection(conn, key, plan):
+    """寫入 prepare_selection 的結果；不自行提交，由呼叫端的交易負責。"""
+    if "publish_selected" in plan:
+        conn.execute("UPDATE meme_entries SET publish_selected=?,public_id=COALESCE(public_id,?) WHERE key=?",
+                     (int(plan["publish_selected"]), uuid.uuid4().hex, key))
+    if "public_original_url" in plan:
+        conn.execute("UPDATE attachments SET public_original_url=? WHERE id=?",
+                     (plan["public_original_url"], plan["attachment_id"]))
+
+
+def update_selection(conn, key, data):
+    plan = prepare_selection(conn, key, data)
     with conn:
-        if "publish_selected" in data:
-            conn.execute("UPDATE meme_entries SET publish_selected=?,public_id=COALESCE(public_id,?) WHERE key=?",
-                         (int(data["publish_selected"]), uuid.uuid4().hex, key))
-        if "public_original_url" in data:
-            conn.execute("UPDATE attachments SET public_original_url=? WHERE id=?", (url, row[0]))
+        apply_selection(conn, key, plan)
     return selection(conn, key)
 
 
