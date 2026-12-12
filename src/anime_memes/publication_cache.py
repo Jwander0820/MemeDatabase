@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat as stat_mode
+import time
 
 from PIL import __version__ as PILLOW_VERSION
 
@@ -16,12 +17,26 @@ log = logging.getLogger(__name__)
 # 快取簽章格式；改動簽章結構時遞增，讓舊紀錄自然失效。
 CACHE_FORMAT = 2
 
+# 是否沿用上次算好的原圖雜湊（指紋完全相同才沿用）。
+# Windows 上 Python 3.12 的 st_ctime 是建立時間，覆寫檔案後再把 mtime 改回去就無從察覺，
+# 所以只在 st_ctime 代表「最後變更時間」的平台（容器內的 Linux）啟用；Windows 每次都重算。
+PERSIST_DIGESTS = os.name != 'nt'
+# 檔案最後變更距今不到這個時間就不保存雜湊，避免算完雜湊後同一個時間刻度內又被改寫而漏判。
+SETTLE_NS = 2_000_000_000
+
+
+def _valid_content(value, size):
+    return (isinstance(value, list) and len(value) == 2 and value[0] == size
+            and isinstance(value[1], str) and len(value[1]) == 64
+            and all(c in '0123456789abcdef' for c in value[1]))
+
 
 def fingerprint(path):
-    """當次檔案指紋，只用來偵測讀取／轉檔期間檔案是否被改動。
+    """檔案指紋：偵測讀取／轉檔期間檔案是否被改動，以及判斷能否沿用上次的原圖雜湊。
 
     st_dev、st_ino、st_ctime_ns 與絕對路徑會隨容器重建、掛載或主機/容器切換而改變，
-    原圖內容卻沒變，因此不可寫入持久快取的簽章；持久簽章一律用 content 簽章。
+    原圖內容卻沒變，因此不可當成解碼、縮圖、720P 的快取簽章；那些一律用內容簽章。
+    指紋只用來決定「要不要重算雜湊」，變了頂多多讀一次檔，不會因此重轉圖片。
     只呼叫一次 stat：Docker Desktop 掛載 Windows 資料夾時每次檔案系統呼叫約 1 毫秒，
     resolve() 會沿路徑逐層 lstat，所以改用不碰檔案系統的 abspath。
     """
@@ -41,7 +56,7 @@ class PublicationCache:
         self.observed = {}  # 絕對路徑 -> (首次指紋, 內容簽章)
         self.sources = {}   # publishing 用：媒體欄位 -> (本地原圖, 公開縮圖來源)
         self.stats = {'decoded': 0, 'validation_reused': 0, 'thumbnails_rendered': 0,
-                      'thumbnails_reused': 0}
+                      'thumbnails_reused': 0, 'hashed': 0, 'hash_reused': 0}
         try:
             if self.path.is_file():
                 with closing(sqlite3.connect(self.path, timeout=2)) as conn:
@@ -78,16 +93,32 @@ class PublicationCache:
         所以重建容器、重新掛載或換路徑都不會讓快取失效，內容被替換則一定失效。
         之後的呼叫沿用首次結果：只是重用快取時不讀檔，不需要再 stat；
         真的解碼或轉檔後，呼叫端仍會重新取指紋比對，檔案在中途被換掉就中止，不會寫入錯誤的快取。
+
+        跨次執行時，指紋（路徑、裝置、檔案編號、大小、mtime、ctime）與上次完全相同，
+        代表檔案從上次算雜湊後沒被寫過，直接沿用上次的雜湊，不必再讀整個檔案；
+        任何一項不同（含只動到中繼資料）就重讀重算，之後是否重轉仍以內容雜湊判斷。
+        完整檢查（force）一律重算。
         """
         key = os.path.abspath(path)
         seen = self.observed.get(key)
         if seen is None:
             current = fingerprint(key)
-            with open(key, 'rb') as stream:
-                sha = hashlib.file_digest(stream, 'sha256').hexdigest()
-            if fingerprint(key) != current:
-                raise ValueError('圖片在讀取期間變動，請重試')
-            seen = self.observed[key] = (current, [current[3], sha])
+            signature = [CACHE_FORMAT, current]
+            content = None
+            if PERSIST_DIGESTS and not self.force:
+                content = self._lookup('digest', key, signature)
+            if _valid_content(content, current[3]):
+                self.stats['hash_reused'] += 1
+            else:
+                with open(key, 'rb') as stream:
+                    sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+                if fingerprint(key) != current:
+                    raise ValueError('圖片在讀取期間變動，請重試')
+                content = [current[3], sha]
+                self.stats['hashed'] += 1
+                if PERSIST_DIGESTS and time.time_ns() - max(current[4], current[5]) >= SETTLE_NS:
+                    self._store('digest', key, signature, content)
+            seen = self.observed[key] = (current, content)
         return seen
 
     def decodable(self, path, decode):
